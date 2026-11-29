@@ -82,8 +82,9 @@ export async function POST(req: Request) {
     const normalizedCategory = normalizeMenuCategory(category)
     if (!name || price == null) return NextResponse.json({ error: 'Missing fields' }, { status: 400 })
     if (!restaurantValue) return NextResponse.json({ error: 'Missing restaurant' }, { status: 400 })
-    if (!Array.isArray(recipe) || recipe.length === 0) return NextResponse.json({ error: 'Recipe must be a non-empty array' }, { status: 400 })
-    const invalidQuantity = recipe.find((r: any) => !Number.isFinite(Number(r.quantity_required)) || Number(r.quantity_required) <= 0)
+    if (recipe !== undefined && !Array.isArray(recipe)) return NextResponse.json({ error: 'Recipe must be an array' }, { status: 400 })
+    const recipeRows = Array.isArray(recipe) ? recipe : []
+    const invalidQuantity = recipeRows.find((r: any) => !Number.isFinite(Number(r.quantity_required)) || Number(r.quantity_required) <= 0)
     if (invalidQuantity) return NextResponse.json({ error: 'Each recipe ingredient must have a quantity greater than zero.' }, { status: 400 })
     if (servings !== undefined && (Number.isNaN(Number(servings)) || !Number.isInteger(Number(servings)) || Number(servings) <= 0)) {
       return NextResponse.json({ error: 'servings must be a positive integer' }, { status: 400 })
@@ -94,8 +95,10 @@ export async function POST(req: Request) {
       await client.query('BEGIN')
 
       // validate production_inventory ids belong to the matching Lakay Ago/Aroo location
-      const prodIds = recipe.map((r: any) => Number(r.production_inventory_id))
-      const prodRes = await client.query(`select production_inventory_id, name, location from production_inventory where production_inventory_id = any($1)`, [prodIds])
+      const prodIds = recipeRows.map((r: any) => Number(r.production_inventory_id))
+      const prodRes = prodIds.length
+        ? await client.query(`select production_inventory_id, name, location from production_inventory where production_inventory_id = any($1)`, [prodIds])
+        : { rows: [] }
       if (prodRes.rows.length !== prodIds.length) {
         await client.query('ROLLBACK')
         return NextResponse.json({ error: 'One or more production inventory items not found' }, { status: 400 })
@@ -117,8 +120,8 @@ export async function POST(req: Request) {
       const insertRes = await client.query(insertSql, insertParams)
       const created = insertRes.rows[0]
 
-      // insert recipe rows
-      for (const r of recipe) {
+      // insert recipe rows (an empty recipe is valid)
+      for (const r of recipeRows) {
         await client.query(`insert into food_and_beverage_recipe(food_and_beverage_id, production_inventory_id, quantity_required) values($1,$2,$3)`, [created.food_and_beverage_id, Number(r.production_inventory_id), Number(r.quantity_required)])
       }
 

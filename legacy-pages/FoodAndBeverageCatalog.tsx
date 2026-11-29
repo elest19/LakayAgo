@@ -514,11 +514,12 @@ export default function FoodAndBeverageCatalog() {
     const next = getErrors(form)
     if (Object.keys(next).length) { setErrors(next); return }
     // recipe validations
-    if (!Array.isArray(recipeRowsModal) || recipeRowsModal.length === 0) { setRecipeErrors('Recipe must include at least one ingredient.'); return }
-    // ensure no duplicate production_inventory_id
+    if (!Array.isArray(recipeRowsModal)) { setRecipeErrors('Recipe must be a valid list.'); return }
+    const incompleteIngredient = recipeRowsModal.find(r => !Number.isFinite(Number(r.production_inventory_id)) || Number(r.production_inventory_id) <= 0)
+    if (incompleteIngredient) { setRecipeErrors('Select an ingredient for every recipe row.'); return }
     const ids = recipeRowsModal.map(r => String(r.production_inventory_id))
-    const dup = ids.find((id, idx) => ids.indexOf(id) !== idx)
-    if (dup) { setRecipeErrors('Duplicate ingredient selected.'); return }
+    const duplicateIngredient = ids.find((id, index) => ids.indexOf(id) !== index)
+    if (duplicateIngredient) { setRecipeErrors('Duplicate ingredient selected.'); return }
     const invalidQuantity = recipeRowsModal.find(r => {
       const mode = getRowQuantityMode(r)
       const fractionValue = ensureFractionLabel(r.fractionValue)
@@ -1609,7 +1610,7 @@ export default function FoodAndBeverageCatalog() {
         <Modal open={!!archiveTarget} title={archiveTarget.action === 'archive' ? 'Confirm archive' : 'Confirm restore'} onClose={() => setArchiveTarget(null)}>
           <div className="w-md p-2">
             <p className="text-sm text-slate-600 mb-4">
-              {archiveTarget.action === 'archive' ? 'Are you sure you want to archive ' : 'Are you sure you want to restore '}
+              {archiveTarget.action === 'archive' ? 'Are you sure you want to archive ' : 'Are you sure you want to restore ' }
               <span className="font-semibold text-slate-700">{archiveTarget.item?.name}</span>?
             </p>
             <p className="text-xs text-slate-500 mb-4">
