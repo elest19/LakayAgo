@@ -22,6 +22,10 @@ export type Page =
   | 'reports'
   | 'settings'
   | 'audit-logs'
+  | 'expense-report'
+  | 'expense-hr'
+  | 'expense-manager'
+  | 'expense-cashier'
 
 export interface Employee {
   id: string
@@ -217,8 +221,10 @@ export interface ExpenseRecord {
   expense: string
   amount: number
   restaurant?: string
+  category?: 'HR' | 'Manager' | 'Cashier'
   createdAt: string
   createdBy: string
+  createdByRole?: string
 }
 
 export interface Toast {

@@ -1,6 +1,6 @@
 'use client'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Plus, Search, Pencil, Trash2 } from 'lucide-react'
+import { Plus, Search, Pencil, Trash2, Download } from 'lucide-react'
 import { useApp } from '../App'
 import Modal from '../components/Modal'
 import useIsMobile from '../hooks/isMobile'
@@ -8,6 +8,7 @@ import PaginationFooter from '../components/PaginationFooter'
 import { useRealtimeEntity } from '../hooks/useRealtimeEntity'
 import DateFilter, { dateInRange, defaultDateFilterValue, resolveDateRange, type DateFilterValue } from '../components/DateFilter'
 import type { ExpenseRecord } from '../types'
+import { generateExpensesPdf } from '../lib/pdf/generateExpensesPdf'
 
 const formatCurrency = (value: number) =>
   new Intl.NumberFormat('en-PH', {
@@ -48,7 +49,12 @@ const getValidationErrors = (form: ExpenseFormState) => {
 
 const PRESET_EXPENSES = ['Salary', 'Internet', 'Electricity', 'Water', 'Rental', 'Parking Fee', 'Ingredients', 'BIR'] as const
 
-export default function Expenses() {
+interface ExpensesProps {
+  mode?: 'category' | 'report'
+  category?: 'HR' | 'Manager' | 'Cashier'
+}
+
+export default function Expenses({ mode = 'report', category }: ExpensesProps) {
   const { showToast, appMode } = useApp()
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([])
   const isMobile = useIsMobile()
@@ -56,6 +62,7 @@ export default function Expenses() {
   const [editingExpense, setEditingExpense] = useState<ExpenseRecord | null>(null)
   const activeRestaurant = appMode === 'aroo' ? 'Aroo' : 'Lakay Ago'
   const [selectedExpenseFilter, setSelectedExpenseFilter] = useState('All Expenses')
+  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState('All Categories')
   const [selectedRestaurantFilter, setSelectedRestaurantFilter] = useState(activeRestaurant)
   const [dateFilter, setDateFilter] = useState<DateFilterValue>(defaultDateFilterValue)
   const [searchTerm, setSearchTerm] = useState('')
@@ -71,6 +78,8 @@ export default function Expenses() {
   const [selectedExpense, setSelectedExpense] = useState<ExpenseRecord | null>(null)
   const [deleteExpenseTarget, setDeleteExpenseTarget] = useState<ExpenseRecord | null>(null)
   const [showDropdown, setShowDropdown] = useState(false)
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false)
+  const [generatedBy, setGeneratedBy] = useState({ name: '—', role: '—' })
 
   useEffect(() => {
     setSelectedRestaurantFilter(activeRestaurant)
@@ -96,7 +105,7 @@ export default function Expenses() {
     setExpensesLoading(true)
     try {
       const [expensesRes, txRes, servicesRes] = await Promise.all([
-        fetch('/api/expenses'),
+        fetch(mode === 'category' && category ? `/api/expenses?category=${encodeURIComponent(category)}` : '/api/expenses'),
         fetch('/api/service_transactions'),
         fetch('/api/services'),
       ])
@@ -106,14 +115,18 @@ export default function Expenses() {
       const servicesJson = await servicesRes.json()
 
       if (!mounted) return
-      setExpenses(expensesJson.expenses || [])
-      setServiceTransactions((txJson.transactions || []).filter((tx: any) => tx.status === 'Finalized' || tx.status === 'Fully Paid'))
-      setServices(servicesJson.services || [])
+      if (expensesRes.ok) {
+        setExpenses(expensesJson.expenses || [])
+        setGeneratedBy(expensesJson.generatedBy || { name: '—', role: '—' })
+      }
+      if (txRes.ok) {
+        setServiceTransactions((txJson.transactions || []).filter((tx: any) => tx.status === 'Finalized' || tx.status === 'Fully Paid'))
+      }
+      if (servicesRes.ok) {
+        setServices(servicesJson.services || [])
+      }
     } catch {
       if (!mounted) return
-      setExpenses([])
-      setServiceTransactions([])
-      setServices([])
     } finally {
       if (mounted) {
         setExpensesLoading(false)
@@ -122,7 +135,7 @@ export default function Expenses() {
     }
 
     return () => { mounted = false }
-  }, [])
+  }, [category, mode])
 
   useEffect(() => {
     void refreshExpenseData()
@@ -201,12 +214,13 @@ export default function Expenses() {
   const filteredExpenses = useMemo(
     () => expenses.filter(expense => {
       const matchesExpense = selectedExpenseFilter === 'All Expenses' || expense.expense === selectedExpenseFilter
-      const matchesRestaurant = (expense as any).restaurant === selectedRestaurantFilter
+      const matchesCategory = mode !== 'report' || selectedCategoryFilter === 'All Categories' || (expense as any).category === selectedCategoryFilter
+      const matchesRestaurant = (expense as any).restaurant === selectedRestaurantFilter || (expense as any).restaurant === 'Both'
       const matchesDate = dateInRange(expense.createdAt, expenseDateRange)
       const matchesSearch = !searchTerm || [expense.expense, (expense as any).restaurant, expense.createdBy].join(' ').toLowerCase().includes(searchTerm.toLowerCase())
-      return matchesExpense && matchesRestaurant && matchesDate && matchesSearch
+      return matchesExpense && matchesCategory && matchesRestaurant && matchesDate && matchesSearch
     }),
-    [expenses, selectedExpenseFilter, selectedRestaurantFilter, expenseDateRange, searchTerm],
+    [expenses, selectedExpenseFilter, selectedCategoryFilter, selectedRestaurantFilter, expenseDateRange, searchTerm, mode],
   )
 
   const serviceTransactionExpenses = useMemo(
@@ -228,12 +242,22 @@ export default function Expenses() {
         expense: serviceNameMap[String(tx.service_id)],
         amount: Number(tx.expenses || 0),
         createdAt: tx.service_date,
-        createdBy: tx.status,
         restaurant: tx.restaurant,
         service_transaction_id: tx.service_transaction_id,
+        createdBy: tx.created_by_name || '—',
+        createdByRole: tx.created_by_role || '—',
       })),
     [expenseDateRange, selectedRestaurantFilter, searchTerm, serviceNameMap, serviceTransactions],
   )
+
+  const categoryTotals = useMemo(() => {
+    const totals = { HR: 0, Manager: 0, Cashier: 0 }
+    for (const expense of filteredExpenses) {
+      const key = ((expense as any).category || 'Cashier') as 'HR' | 'Manager' | 'Cashier'
+      totals[key] += expense.amount
+    }
+    return totals
+  }, [filteredExpenses])
 
   const expenseTableTotal = useMemo(
     () => filteredExpenses.reduce((sum, expense) => sum + expense.amount, 0),
@@ -262,9 +286,6 @@ export default function Expenses() {
     () => serviceTransactionExpenses.slice((serviceExpensePage - 1) * serviceExpensePageSize, serviceExpensePage * serviceExpensePageSize),
     [serviceExpensePage, serviceTransactionExpenses],
   )
-
-  const dailyEmptyCount = paginatedDailyExpenses.length === 0 ? 0 : Math.max(0, dailyExpensePageSize - paginatedDailyExpenses.length)
-  const serviceExpenseEmptyCount = paginatedServiceExpenseRows.length === 0 ? 0 : Math.max(0, serviceExpensePageSize - paginatedServiceExpenseRows.length)
 
   useEffect(() => { setDailyExpensePage(1) }, [selectedExpenseFilter, selectedRestaurantFilter, dateFilter, searchTerm, filteredExpenses.length])
   useEffect(() => { setServiceExpensePage(1) }, [selectedRestaurantFilter, dateFilter, searchTerm, serviceTransactionExpenses.length])
@@ -328,6 +349,7 @@ export default function Expenses() {
             expense: previewExpense.expense,
             amount,
             restaurant: previewExpense.restaurant,
+            ...(category ? { category } : {}),
           }),
         })
 
@@ -352,7 +374,7 @@ export default function Expenses() {
         showToast({ type: 'success', message: 'Expense updated', description: `${updatedExpense.expense} has been updated.` })
       } else {
         // submit to API
-        const r = await fetch('/api/expenses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expense: previewExpense.expense, amount, restaurant: previewExpense.restaurant }) })
+        const r = await fetch('/api/expenses', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expense: previewExpense.expense, amount, restaurant: previewExpense.restaurant, ...(category ? { category } : {}) }) })
         if (!r.ok) throw new Error('Failed')
         const j = await r.json()
         const created = j.expense
@@ -373,7 +395,56 @@ export default function Expenses() {
     setDeleteExpenseTarget(expense)
   }
 
-  const tableHeaders = ['Expense', 'Restaurant', 'Date Added', 'Amount', 'Actions']
+  const getDateRangeLabel = () => {
+    if (!expenseDateRange) return 'All dates'
+    const formatDateKey = (value: string) => new Date(`${value}T00:00:00`).toLocaleDateString('en-US', {
+      month: 'short', day: 'numeric', year: 'numeric',
+    })
+    return `${formatDateKey(expenseDateRange.start)} - ${formatDateKey(expenseDateRange.end)} (${dateFilter.mode.replace('_', ' ')})`
+  }
+
+  const handleDownloadPdf = () => {
+    if (filteredExpenses.length === 0 && serviceTransactionExpenses.length === 0) return
+
+    setIsGeneratingPdf(true)
+    window.requestAnimationFrame(() => {
+      try {
+        const reportTitle = mode === 'report' ? 'Expense Report' : `${category} Expenses`
+        generateExpensesPdf({
+          title: reportTitle,
+          restaurantName: selectedRestaurantFilter,
+          dateRangeLabel: getDateRangeLabel(),
+          generatedByName: generatedBy.name,
+          generatedByRole: generatedBy.role,
+          includeCategory: mode === 'report',
+          dailyRows: filteredExpenses.map(expense => ({
+            expense: expense.expense,
+            amount: expense.amount,
+            restaurant: expense.restaurant || 'Both',
+            createdAt: expense.createdAt,
+            category: (expense as any).category || 'Cashier',
+            createdBy: (expense as any).createdBy || '—',
+            createdByRole: (expense as any).createdByRole || '—',
+          })),
+          serviceRows: serviceTransactionExpenses.map(expense => ({
+            expense: expense.expense,
+            amount: expense.amount,
+            restaurant: expense.restaurant,
+            createdAt: expense.createdAt,
+          })),
+          categoryTotals: mode === 'report' ? categoryTotals : undefined,
+        })
+      } catch (error: any) {
+        showToast({ type: 'error', message: 'Failed to generate PDF', description: error?.message || 'Unable to generate the expenses report.' })
+      } finally {
+        setIsGeneratingPdf(false)
+      }
+    })
+  }
+
+  const tableHeaders = mode === 'report'
+    ? ['Expense', 'Category', 'Restaurant', 'Date Added', 'Amount']
+    : ['Expense', 'Restaurant', 'Date Added', 'Amount', 'Actions']
 
   const renderTable = () => (
     <div className="bg-white shadow-sm overflow-hidden">
@@ -394,21 +465,18 @@ export default function Expenses() {
             <tbody className="divide-y divide-slate-50">
               {expensesLoading ? (
                 <SkeletonTableRows
-                  columns={5}
+                  columns={6}
                   rows={dailyExpensePageSize}
                   columnConfig={[
                     { width: '60%' },
+                    { width: '10%' },
                     { width: '20%' },
                     { width: '30%' },
                     { width: '25%', pill: false },
                     { width: '40%' },
                   ]}
                 />
-              ) : paginatedDailyExpenses.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-400">No expenses recorded.</td>
-                </tr>
-              ) : (
+              ) : paginatedDailyExpenses.length === 0 ? null : (
                 paginatedDailyExpenses.map((expense, index) => (
                   <tr
                     key={expense.id}
@@ -424,38 +492,32 @@ export default function Expenses() {
                     }}
                   >
                     <td className="py-3 px-4 text-sm font-medium text-slate-700 font-display">{expense.expense}</td>
+                    {mode === 'report' && (
+                      <td className="py-3 px-4 text-sm text-slate-600 text-center">{(expense as any).category || 'Cashier'}</td>
+                    )}
                     <td className="py-3 px-4 text-sm text-slate-600 text-center">{expense.restaurant}</td>
                     <td className="py-3 px-4 font-display text-[11px] text-slate-500 text-center">{new Date(expense.createdAt).toLocaleDateString()}</td>
                     <td className="py-3 px-4 font-display text-xs text-slate-700 text-right">{formatCurrency(expense.amount)}</td>
-                    <td className="py-3 px-4 text-center">
-                      <div className="flex items-center justify-center gap-2" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => openEdit(expense)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
-                        >
-                          <Pencil size={14} /> Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(expense)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-red-600 hover:text-red-800 hover:underline cursor-pointer"
-                        >
-                          <Trash2 size={14} /> Delete
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-              {dailyEmptyCount > 0 && (
-                Array.from({ length: dailyEmptyCount }).map((_, ei) => (
-                  <tr key={`empty-${ei}`} className="invisible">
-                    <td className="py-3 px-4 text-sm font-medium text-slate-700 font-display">Placeholder</td>
-                     <td className="py-3 px-4 font-display text-[11px] text-slate-500 text-center">2020-01-01</td>
-                     <td className="py-3 px-4 text-sm text-slate-600 text-center">Restaurant</td>
-                    <td className="py-3 px-4 font-display text-xs text-slate-700 text-right">PHP 0.00</td>
-                    <td className="py-3 px-4 text-center"><div className="invisible">Actions</div></td>
+                    {mode !== 'report' && (
+                      <td className="py-3 px-4 text-center">
+                        <div className="flex items-center justify-center gap-2" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(expense)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer"
+                          >
+                            <Pencil size={14} /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(expense)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-red-600 hover:text-red-800 hover:underline cursor-pointer"
+                          >
+                            <Trash2 size={14} /> Delete
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))
               )}
@@ -500,17 +562,29 @@ export default function Expenses() {
     <div className="p-6">
       <div className="flex items-center justify-between gap-3 mb-6">
         <div>
-          <h2 className="text-xl font-bold text-slate-800 font-display">Expenses</h2>
-          <p className="text-sm text-slate-500 mt-0.5">Track operating and business expenses</p>
+          <h2 className="text-xl font-bold text-slate-800 font-display">{mode === 'report' ? 'Expense Report' : `${category} Expenses`}</h2>
+          <p className="text-sm text-slate-500 mt-0.5">{mode === 'report' ? 'Review expenses across every category' : `Track ${category} operating expenses`}</p>
         </div>
-        <button type="button" onClick={openCreate} className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-4 py-2.5 rounded-lg font-display">
-          <Plus size={16} /> Add Expense
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            disabled={isGeneratingPdf || (filteredExpenses.length === 0 && serviceTransactionExpenses.length === 0)}
+            className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 text-white text-sm font-semibold px-4 py-2.5 rounded-lg font-display"
+          >
+            <Download size={16} /> {isGeneratingPdf ? 'Generating...' : 'Download PDF'}
+          </button>
+          {mode !== 'report' && (
+            <button type="button" onClick={openCreate} className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-4 py-2.5 rounded-lg font-display">
+              <Plus size={16} /> Add Expense
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 mb-6">
         <div className="flex flex-col gap-4">
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-center"> 
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-center"> 
             <div>
               <select
                 value={selectedExpenseFilter}
@@ -524,6 +598,20 @@ export default function Expenses() {
                 ))}
               </select>
             </div>
+
+            {mode === 'report' && (
+              <div>
+                <select
+                  value={selectedCategoryFilter}
+                  onChange={e => setSelectedCategoryFilter(e.target.value)}
+                  className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 font-display text-slate-600"
+                >
+                  {['All Categories', 'HR', 'Manager', 'Cashier'].map(option => (
+                    <option key={option} value={option}>{option}</option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <select
@@ -560,20 +648,16 @@ export default function Expenses() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 font-display">Total Expenses</p>
-          <p className="mt-2 text-2xl font-bold text-slate-800 font-display">{formatCurrency(totalExpenses)}</p>
+      {mode === 'report' && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+          {(['HR', 'Manager', 'Cashier'] as const).map(categoryName => (
+            <div key={categoryName} className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 font-display">{categoryName} Total</p>
+              <p className="mt-2 text-2xl font-bold text-slate-800 font-display">{formatCurrency(categoryTotals[categoryName])}</p>
+            </div>
+          ))}
         </div>
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 font-display">Total Service Transaction Expense</p>
-          <p className="mt-2 text-2xl font-bold text-slate-800 font-display">{formatCurrency(serviceTransactionTableTotal)}</p>
-        </div>
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 font-display">Total Daily Expenses</p>
-          <p className="mt-2 text-2xl font-bold text-slate-800 font-display">{formatCurrency(expenseTableTotal)}</p>
-        </div>
-      </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden mb-8">
@@ -651,16 +735,6 @@ export default function Expenses() {
                       </tr>
                     ))
                   )}
-                  {!isMobile && serviceExpenseEmptyCount > 0 && (
-                    Array.from({ length: serviceExpenseEmptyCount }).map((_, ei) => (
-                      <tr key={`empty-srv-${ei}`} className="invisible">
-                        <td className="py-3 px-4 text-sm font-medium text-slate-700 font-display text-center">Placeholder</td>
-                        <td className="py-3 px-4 font-display text-xs text-slate-700 text-center">PHP 0.00</td>
-                        <td className="py-3 px-4 font-display text-[11px] text-slate-500 text-center">2020-01-01</td>
-                        <td className="py-3 px-4 text-sm text-slate-600 text-center">Restaurant</td>
-                      </tr>
-                    ))
-                  )}
                 </tbody>
               </table>
             </div>
@@ -687,7 +761,7 @@ export default function Expenses() {
                 placeholder="Type or select an expense"
               />
               {showDropdown && filteredOptions.length > 0 && (
-                <div className="absolute z-10 w-full mt-1 border border-slate-200 rounded-lg bg-white shadow-lg max-h-[140px] overflow-y-auto">
+                <div className="absolute z-10 w-full mt-1 border border-slate-200 rounded-lg bg-white shadow-lg max-h-35 overflow-y-auto">
                   {filteredOptions.map(name => (
                     <button
                       key={name}
@@ -773,19 +847,31 @@ export default function Expenses() {
 
       {selectedExpense && (
         <Modal open={!!selectedExpense} title={selectedExpense.expense} onClose={() => setSelectedExpense(null)}>
-          <div className="space-y-3 w-full max-w-md">
-            <div className="w-md grid grid-cols-2 gap-3">
-               <div className="col-span-2">
+          <div className="space-y-3 w-full max-w-full p-3">
+            <div className="w-full grid grid-cols-3 gap-3">
+               <div>
+                 <p className="text-xs text-slate-400">Category</p>
+                 <p className="text-sm font-medium text-slate-800">{selectedExpense.category || 'Cashier'}</p>
+               </div>
+               <div>
                  <p className="text-xs text-slate-400">Amount</p>
-                 <p className="text-sm font-medium">{formatCurrency(selectedExpense.amount)}</p>
+                 <p className="text-sm font-medium text-slate-800">{formatCurrency(selectedExpense.amount)}</p>
                </div>
                <div>
                  <p className="text-xs text-slate-400">Date Added</p>
-                 <p className="text-sm font-medium">{new Date(selectedExpense.createdAt).toLocaleDateString()}</p>
+                 <p className="text-sm font-medium text-slate-800">{new Date(selectedExpense.createdAt).toLocaleDateString()}</p>
                </div>
                <div>
                  <p className="text-xs text-slate-400">Restaurant</p>
-                 <p className="text-sm font-medium">{selectedExpense.restaurant}</p>
+                 <p className="text-sm font-medium text-slate-800">{selectedExpense.restaurant || 'Both'}</p>
+               </div>
+               <div>
+                 <p className="text-xs text-slate-400">Created By</p>
+                 <p className="text-sm font-medium text-slate-800">{(selectedExpense as any).createdBy || '—'}</p>
+               </div>
+               <div>
+                 <p className="text-xs text-slate-400">Role</p>
+                 <p className="text-sm font-medium text-slate-800">{selectedExpense.createdByRole || '—'}</p>
                </div>
              </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">

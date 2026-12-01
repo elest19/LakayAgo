@@ -13,13 +13,26 @@ export async function GET(req: Request, { params }: { params: Promise<{ transact
     const tx = txRes.rows[0]
     if (!tx) return NextResponse.json({ error: 'Transaction not found' }, { status: 404 })
 
-    const result = await query(
-      `SELECT service_transaction_expense_id, service_transaction_id, name, amount, created_at
-       FROM service_transaction_expenses
-       WHERE service_transaction_id = $1
-       ORDER BY created_at ASC`,
-      [transactionId]
-    )
+    let result: any
+    try {
+      result = await query(
+        `SELECT ste.service_transaction_expense_id, ste.service_transaction_id, ste.name, ste.amount, ste.created_at,
+                creator.name AS created_by_name, creator.role AS created_by_role
+         FROM service_transaction_expenses ste
+         LEFT JOIN users creator ON creator.user_id = ste.created_by
+         WHERE ste.service_transaction_id = $1
+         ORDER BY ste.created_at ASC`,
+        [transactionId]
+      )
+    } catch {
+      result = await query(
+        `SELECT service_transaction_expense_id, service_transaction_id, name, amount, created_at
+         FROM service_transaction_expenses
+         WHERE service_transaction_id = $1
+         ORDER BY created_at ASC`,
+        [transactionId]
+      )
+    }
 
     return NextResponse.json({ lines: result.rows })
   } catch (err) {
@@ -75,11 +88,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ transac
             [trimmedName, amount, id, transactionId]
           )
         } else {
-          await client.query(
-            `INSERT INTO service_transaction_expenses (service_transaction_id, name, amount)
-             VALUES ($1, $2, $3)`,
-            [transactionId, trimmedName, amount]
-          )
+          try {
+            await client.query(
+              `INSERT INTO service_transaction_expenses (service_transaction_id, name, amount, created_by)
+               VALUES ($1, $2, $3, $4)`,
+              [transactionId, trimmedName, amount, session.user_id]
+            )
+          } catch {
+            await client.query(
+              `INSERT INTO service_transaction_expenses (service_transaction_id, name, amount)
+               VALUES ($1, $2, $3)`,
+              [transactionId, trimmedName, amount]
+            )
+          }
         }
       }
 

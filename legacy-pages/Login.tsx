@@ -39,7 +39,7 @@ export default function LoginPage() {
       try {
         const params = new URLSearchParams(window.location.search)
         const redirect = params.get('redirect')
-        const allowed = ['/','/dashboard','/employees','/attendance/records','/attendance/import','/attendance/import-history','/payroll/periods','/payroll/history','/payroll/process','/payroll/payslips','/leave-management','/sales-summary','/sales','/inventory/catalog','/inventory/production','/inventory/kitchen','/expenses','/reports','/settings','/audit-logs']
+        const allowed = ['/','/dashboard','/employees','/attendance/records','/attendance/import','/attendance/import-history','/payroll/periods','/payroll/history','/payroll/process','/payroll/payslips','/leave-management','/sales-summary','/sales','/inventory/catalog','/inventory/production','/inventory/kitchen','/expenses','/expenses/report','/expenses/hr','/expenses/manager','/expenses/cashier','/reports','/settings','/audit-logs']
         if (redirect && allowed.includes(redirect)) {
           window.history.pushState({}, '', redirect)
           const page = (window as any).routePageMap?.[redirect] ?? 'dashboard'

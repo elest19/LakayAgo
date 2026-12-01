@@ -18,11 +18,14 @@ export async function GET(req: Request) {
     const where: string[] = []
 
     if (session.role !== 'Admin') {
-      where.push(`st.restaurant = $${params.length + 1}`)
+      where.push(`(st.restaurant = $${params.length + 1} OR st.restaurant = 'Both')`)
       params.push(session.restaurant)
     } else if (qRestaurant) {
-      where.push(`st.restaurant = $${params.length + 1}`)
+      where.push(`(st.restaurant = $${params.length + 1} OR st.restaurant = 'Both')`)
       params.push(qRestaurant)
+    } else if (session.restaurant && session.restaurant !== 'Both') {
+      where.push(`(st.restaurant = $${params.length + 1} OR st.restaurant = 'Both')`)
+      params.push(session.restaurant)
     }
 
     if (status) { where.push(`status = $${params.length + 1}`); params.push(status) }
@@ -31,6 +34,8 @@ export async function GET(req: Request) {
 
     let sql = `
       SELECT st.*, 
+        creator.name AS created_by_name,
+        creator.role AS created_by_role,
         CASE 
           WHEN st.status IN ('Finalized', 'Fully Paid') THEN coalesce((
             SELECT sum(greatest(sa.quantity_used - coalesce(sta.quantity_returned, 0), 0) * coalesce(ai.penalty_amount, 0))
@@ -43,11 +48,21 @@ export async function GET(req: Request) {
           ELSE 0
         END as asset_penalty
       FROM service_transactions st
+      LEFT JOIN users creator ON creator.user_id = st.created_by
     `
     if (where.length) sql += ` WHERE ${where.join(' AND ')}`
     sql += ' ORDER BY st.service_date DESC, st.created_at DESC'
 
-    const result = await query(sql, params)
+    let result: any
+    try {
+      result = await query(sql, params)
+    } catch {
+      let fallbackSql = 'SELECT st.*, 0::numeric AS asset_penalty FROM service_transactions st'
+      if (where.length) fallbackSql += ` WHERE ${where.join(' AND ')}`
+      fallbackSql += ' ORDER BY st.service_date DESC, st.created_at DESC'
+      result = await query(fallbackSql, params)
+    }
+
     return NextResponse.json({ transactions: result.rows })
   } catch (err) {
     console.error('Service transactions fetch error', err)
@@ -86,10 +101,18 @@ export async function POST(req: Request) {
       if (!svc) { await client.query('ROLLBACK'); return NextResponse.json({ error: 'Service not found' }, { status: 404 }) }
       if (svc.is_archived) { await client.query('ROLLBACK'); return NextResponse.json({ error: 'Service is archived' }, { status: 400 }) }
 
-      const insertRes = await client.query(
-        `INSERT INTO service_transactions (service_id, service_date, price, downpayment, discount, penalty, status, balance) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-        [service_id, service_date, Number(price), Number(downpayment || 0), Number(discount || 0), penaltyValue, statusValue, balanceValue]
-      )
+      let insertRes: any
+      try {
+        insertRes = await client.query(
+          `INSERT INTO service_transactions (service_id, service_date, price, downpayment, discount, penalty, status, balance, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+          [service_id, service_date, Number(price), Number(downpayment || 0), Number(discount || 0), penaltyValue, statusValue, balanceValue, session.user_id]
+        )
+      } catch {
+        insertRes = await client.query(
+          `INSERT INTO service_transactions (service_id, service_date, price, downpayment, discount, penalty, status, balance) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+          [service_id, service_date, Number(price), Number(downpayment || 0), Number(discount || 0), penaltyValue, statusValue, balanceValue]
+        )
+      }
       const created = insertRes.rows[0]
 
       await client.query('COMMIT')

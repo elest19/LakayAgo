@@ -125,7 +125,27 @@ const staffInventoryGroup: NavEntry = {
     { id: 'food-packages', label: 'Food Packages', icon: <Package2 size={16} /> },
     { id: 'assets-catalog', label: 'Assets List', icon: <Package2 size={16} /> },
     { id: 'production-catalog', label: 'Ingredients / Production Catalog', icon: <Factory size={16} /> },
-    { id: 'expenses', label: 'Expenses', icon: <CreditCard size={16} /> },
+  ],
+}
+
+const staffExpensesGroup: NavEntry = {
+  type: 'group',
+  label: 'Expenses',
+  icon: <CreditCard size={18} />,
+  items: [
+    { id: 'expense-cashier', label: 'Cashier', icon: <CreditCard size={16} /> },
+  ],
+}
+
+const expensesGroup: NavEntry = {
+  type: 'group',
+  label: 'Expenses',
+  icon: <CreditCard size={18} />,
+  items: [
+    { id: 'expense-report', label: 'Expense Report', icon: <BarChart3 size={16} /> },
+    { id: 'expense-hr', label: 'HR', icon: <Users size={16} /> },
+    { id: 'expense-manager', label: 'Manager', icon: <UserCheck size={16} /> },
+    { id: 'expense-cashier', label: 'Cashier', icon: <CreditCard size={16} /> },
   ],
 }
 
@@ -165,9 +185,9 @@ const navItems: NavEntry[] = [
       { id: 'food-packages', label: 'Food Packages', icon: <Package2 size={16} /> },
       { id: 'assets-catalog', label: 'Assets List', icon: <Package2 size={16} /> },
       { id: 'production-catalog', label: 'Ingredients / Production Catalog', icon: <Factory size={16} /> },
-      { id: 'expenses', label: 'Expenses', icon: <CreditCard size={16} /> },
     ],
   },
+  expensesGroup,
   { id: 'leave-management', label: 'Leave Management', icon: <UserCheck size={18} /> },
   { id: 'reports', label: 'Reports', icon: <BarChart3 size={18} /> },
   { id: 'settings', label: 'Settings', icon: <Settings size={18} /> },
@@ -194,10 +214,14 @@ const pageMeta: Record<Page, { title: string; breadcrumbs: string[] }> = {
   'production-catalog': { title: 'Inventory Management', breadcrumbs: ['Inventory Management', 'Production Catalog'] },
   'food-packages': { title: 'Inventory Management', breadcrumbs: ['Inventory Management', 'Food Packages'] },
   'services': { title: 'Inventory Management', breadcrumbs: ['Inventory Management', 'Services'] },
-  expenses: { title: 'Inventory Management', breadcrumbs: ['Inventory Management', 'Expenses'] },
+  expenses: { title: 'Expenses', breadcrumbs: ['Expenses'] },
   reports: { title: 'Reports', breadcrumbs: ['Reports'] },
   settings: { title: 'Settings', breadcrumbs: ['Settings'] },
   'audit-logs': { title: 'Audit Logs', breadcrumbs: ['Audit Logs'] },
+  'expense-report': { title: 'Expenses', breadcrumbs: ['Expenses', 'Expense Report'] },
+  'expense-hr': { title: 'Expenses', breadcrumbs: ['Expenses', 'HR'] },
+  'expense-manager': { title: 'Expenses', breadcrumbs: ['Expenses', 'Manager'] },
+  'expense-cashier': { title: 'Expenses', breadcrumbs: ['Expenses', 'Cashier'] },
 }
 
 function ToastContainer({ toasts, removeToast }: { toasts: Toast[]; removeToast: (id: string) => void }) {
@@ -254,6 +278,10 @@ const routePageMap: Record<string, Page> = {
   '/inventory/food-packages': 'food-packages',
   '/inventory/services': 'services',
   '/expenses': 'expenses',
+  '/expenses/report': 'expense-report',
+  '/expenses/hr': 'expense-hr',
+  '/expenses/manager': 'expense-manager',
+  '/expenses/cashier': 'expense-cashier',
   '/reports': 'reports',
   '/settings': 'settings',
   '/audit-logs': 'audit-logs',
@@ -304,8 +332,18 @@ export default function App() {
 
   useEffect(() => {
     const path = window.location.pathname.replace(/\/+$/, '') || '/'
-    const fallbackPage = user?.role === 'Staff' ? 'sales-summary' : (routePageMap[path] ?? 'dashboard')
-    const page = user?.role === 'Staff' ? (routePageMap[path] === 'sales-summary' || routePageMap[path] === 'sales' || routePageMap[path] === 'services' || routePageMap[path] === 'food-and-beverage-catalog' || routePageMap[path] === 'food-packages' || routePageMap[path] === 'assets-catalog' || routePageMap[path] === 'production-catalog' || routePageMap[path] === 'expenses' ? routePageMap[path] : 'sales-summary') : (routePageMap[path] ?? 'dashboard')
+    let page = routePageMap[path] ?? 'dashboard'
+    if (path === '/expenses') {
+      page = user?.role === 'Staff' ? 'expense-cashier' : 'expense-report'
+      window.history.replaceState({}, '', user?.role === 'Staff' ? '/expenses/cashier' : '/expenses/report')
+    } else if (user?.role === 'Staff') {
+      if (['expense-report', 'expense-hr', 'expense-manager', 'expenses'].includes(page)) {
+        page = 'expense-cashier'
+        window.history.replaceState({}, '', '/expenses/cashier')
+      } else if (!['sales-summary', 'sales', 'services', 'food-and-beverage-catalog', 'food-packages', 'assets-catalog', 'production-catalog', 'expense-cashier'].includes(page)) {
+        page = 'sales-summary'
+      }
+    }
     setCurrentPage(page)
     const group = navItems.find((entry): entry is { type: 'group' } & NavGroup =>
       'type' in entry && entry.type === 'group' && entry.items.some(i => i.id === page))
@@ -427,7 +465,10 @@ export default function App() {
         const landingPage = user?.role === 'Staff' ? 'sales-summary' : 'dashboard'
         setCurrentPage(landingPage)
         window.history.replaceState({}, '', landingPage === 'sales-summary' ? '/sales-summary' : '/dashboard')
-      } else if (user?.role === 'Staff' && !['sales-summary', 'sales', 'services', 'food-and-beverage-catalog', 'food-packages', 'assets-catalog', 'production-catalog', 'expenses'].includes(currentPage)) {
+      } else if (user?.role === 'Staff' && ['expense-report', 'expense-hr', 'expense-manager', 'expenses'].includes(currentPage)) {
+        setCurrentPage('expense-cashier')
+        window.history.replaceState({}, '', '/expenses/cashier')
+      } else if (user?.role === 'Staff' && !['sales-summary', 'sales', 'services', 'food-and-beverage-catalog', 'food-packages', 'assets-catalog', 'production-catalog', 'expense-cashier'].includes(currentPage)) {
         setCurrentPage('sales-summary')
         window.history.replaceState({}, '', '/sales-summary')
       }
@@ -508,6 +549,10 @@ export default function App() {
         'food-packages': '/inventory/food-packages',
         'services': '/inventory/services',
         expenses: '/expenses',
+        'expense-report': '/expenses/report',
+        'expense-hr': '/expenses/hr',
+        'expense-manager': '/expenses/manager',
+        'expense-cashier': '/expenses/cashier',
         reports: '/reports',
         settings: '/settings',
         'audit-logs': '/audit-logs',
@@ -968,10 +1013,14 @@ export default function App() {
       case 'food-and-beverage-catalog': return <FoodAndBeverageCatalog />
       case 'food-packages': return <FoodPackages />
       case 'services': return <ServicesPage />
-      case 'expenses': return <Expenses />
+      case 'expenses': return <Expenses mode="report" />
       case 'reports': return <Reports />
       case 'settings': return <SettingsPage />
       case 'audit-logs': return <AuditLogs />
+      case 'expense-report': return <Expenses mode="report" />
+      case 'expense-hr': return <Expenses mode="category" category="HR" />
+      case 'expense-manager': return <Expenses mode="category" category="Manager" />
+      case 'expense-cashier': return <Expenses mode="category" category="Cashier" />
       default: return <Dashboard />
     }
   }
@@ -1041,7 +1090,7 @@ export default function App() {
           </div>
         )}
         <div className="mt-3 border-t border-slate-800 pt-3"></div>
-        {(user?.role === 'Staff' ? [{ ...staffInventoryGroup, type: 'group' } as NavEntry] : navItems).map((entry, idx) => {
+        {(user?.role === 'Staff' ? [staffInventoryGroup, staffExpensesGroup] : navItems).map((entry, idx) => {
           if ('type' in entry && entry.type === 'group') {
             const group = entry as { type: 'group' } & NavGroup
             const expanded = expandedGroups.has(group.label)
